@@ -175,3 +175,53 @@ def test_a_budget_bounds_what_is_captured(server):
             _chat(client, session.session_id)
     # Five requests, two captured: the proxy answered the rest itself, before ingest.
     assert len(_entries(server, session)) == 2
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_capture_sampler_candidates_across_updates(malformed):
+    from openenv.harbor.contract import to_training_trace
+    from openenv.harbor.models import HarborRolloutResult, turns_from_document
+
+    class Engine(_TokenEngine):
+        async def completion(self, request):
+            assert request["cache_salt"] == f"v{7 + self.turn}"
+            assert request["top_logprobs"] == 2
+            assert request["logprobs"] and request["return_tokens_as_token_ids"]
+            response = await super().completion(request)
+            choice = response["choices"][0]
+            for token_id, entry in zip(
+                choice["token_ids"], choice["logprobs"]["content"], strict=True
+            ):
+                entry.update(
+                    token=f"token_id:{token_id}",
+                    top_logprobs=[
+                        {"token": "token_id:9", "logprob": -0.8},
+                        {"token": "token_id:10", "logprob": -1.0},
+                    ],
+                )
+            if malformed:
+                choice["logprobs"]["content"].pop()
+            return response
+
+    version = 7
+    srv = CaptureServer(
+        llm_url=LLM_URL,
+        model=MODEL,
+        num_sampler_logprobs=2,
+        cache_salt=lambda: f"v{version}",
+    )
+    srv.app.state.upstreams._default = Engine(), "tokens"
+    session = srv.registry.create(capture_level="tokens")
+    with TestClient(srv.app) as client:
+        for version in (7, 8):
+            _chat(client, session.session_id)
+    if malformed:
+        assert any("[FATAL]" in finding for finding in session.findings)
+        return
+    document = export_session(session, include_messages=True)
+    turns = turns_from_document(document)
+    trace = to_training_trace(HarborRolloutResult(turns=turns))
+    assert len(trace.turns) == 2
+    for turn in trace.turns:
+        assert turn.metadata["sampler_logprobs"] == [{9: -0.8, 10: -1.0}] * 2
+        assert turn.per_token_logps == [-0.5, -0.5]

@@ -45,6 +45,7 @@ import threading
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -555,6 +556,8 @@ def create_app(
     capture_level: str = "tokens",
     admin_key: str | None = None,
     max_model_calls: int = 0,
+    num_sampler_logprobs: int = 0,
+    cache_salt: Callable[[], str] | None = None,
 ) -> FastAPI:
     """The capture proxy as an ASGI app.
 
@@ -570,6 +573,10 @@ def create_app(
             contradicts.
         require_registered (`bool`, *optional*, defaults to `True`):
             Reject callers whose API key is not a minted session id. This port may be public.
+        num_sampler_logprobs (`int`):
+            Keep this many candidate token log probabilities per sampled position in token captures.
+        cache_salt (callable, optional):
+            Compute the upstream prefix-cache namespace when each token-capture call is dispatched.
         max_output_tokens (`int`, *optional*, defaults to `8192`):
             Cap on requested completion length; `0` or `None` disables.
         api_key (`str`, *optional*):
@@ -1120,6 +1127,15 @@ def create_app(
 
         async def complete_response():
             try:
+                if session_level == "tokens":
+                    if num_sampler_logprobs:
+                        chat_request.update(
+                            logprobs=True,
+                            top_logprobs=num_sampler_logprobs,
+                            return_tokens_as_token_ids=True,
+                        )
+                    if cache_salt is not None:
+                        chat_request["cache_salt"] = cache_salt()
                 response = await upstream_client.completion(chat_request)
             except UpstreamError as exc:
                 # A known context limit ends the rollout's compute budget. Let the
@@ -1274,6 +1290,25 @@ def create_app(
                 logprobs = None
             sampled_ids = choice.get("token_ids") or []
             prompt_ids = response.get("prompt_token_ids") or []
+            sampler_logprobs = None
+            if num_sampler_logprobs and capture_level == "tokens":
+                sampler_logprobs = []
+                for token_id, entry in zip(sampled_ids, logprob_entries, strict=True):
+                    if entry["token"] != f"token_id:{token_id}":
+                        raise ValueError(
+                            "Sampler logprobs are misaligned with completion IDs"
+                        )
+                    candidates = {}
+                    for candidate in entry["top_logprobs"]:
+                        token = candidate["token"]
+                        if not token.startswith("token_id:"):
+                            raise ValueError("Expected token IDs in sampler logprobs")
+                        candidates[int(token.removeprefix("token_id:"))] = float(
+                            candidate["logprob"]
+                        )
+                    if len(candidates) < num_sampler_logprobs:
+                        raise ValueError("Incomplete sampler logprobs")
+                    sampler_logprobs.append(candidates)
             index = session.graph.stats()["n_turns"]
 
             if capture_level != "tokens":
@@ -1332,6 +1367,7 @@ def create_app(
                     prompt_ids=list(prompt_ids),
                     sampled_ids=list(sampled_ids),
                     sampled_logprobs=list(logprobs) if logprobs else None,
+                    sampler_logprobs=sampler_logprobs,
                     model=chat_request.get("model"),
                     finish_reason=choice.get("finish_reason"),
                     harness_session_id=extract_harness_session({}, chat_request),

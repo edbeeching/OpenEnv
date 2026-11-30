@@ -120,6 +120,11 @@ def to_trace_entries(result: HarborRolloutResult) -> list[dict[str, Any]]:
                 # inferable from token ids or the turn-level trainable flag.
                 "loss_mask": list(mask),
                 "metadata": {
+                    **(
+                        {"sampler_logprobs": turn.sampler_logprobs}
+                        if turn.sampler_logprobs is not None
+                        else {}
+                    ),
                     "turn": turn.turn,
                     "node_id": turn.node_id,
                     "sampling_params": dict(turn.sampling_params),
@@ -171,6 +176,11 @@ def to_training_trace(result: HarborRolloutResult) -> TrainingTrace:
                     ]
                 },
                 metadata={
+                    **(
+                        {"sampler_logprobs": turn.sampler_logprobs}
+                        if turn.sampler_logprobs is not None
+                        else {}
+                    ),
                     "turn": turn.turn,
                     "sampling_params": turn.sampling_params,
                     "requested_sampling_params": turn.requested_sampling_params,

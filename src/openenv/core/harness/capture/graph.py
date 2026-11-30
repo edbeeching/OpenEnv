@@ -187,6 +187,7 @@ class TurnNode:
     sampling_params: dict[str, Any] = field(default_factory=dict)
     requested_sampling_params: dict[str, Any] = field(default_factory=dict)
     response_message: dict[str, Any] = field(default_factory=dict)
+    sampler_logprobs: list[dict[int, float]] | None = None
 
     @property
     def end_ids(self) -> list[int]:

@@ -33,6 +33,7 @@ import contextlib
 import socket
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from .server import create_app
@@ -100,6 +101,8 @@ class CaptureServer:
         provider: str = "openai",
         admin_key: str | None = None,
         max_model_calls: int = 0,
+        num_sampler_logprobs: int = 0,
+        cache_salt: Callable[[], str] | None = None,
     ) -> None:
         self.app = create_app(
             llm_url=llm_url,
@@ -111,6 +114,8 @@ class CaptureServer:
             provider=provider,
             admin_key=admin_key,
             max_model_calls=max_model_calls,
+            num_sampler_logprobs=num_sampler_logprobs,
+            cache_salt=cache_salt,
         )
         self.capture_level = "text" if provider == "anthropic" else capture_level
         self.admin_key = admin_key
