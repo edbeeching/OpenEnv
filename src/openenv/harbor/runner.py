@@ -47,6 +47,7 @@ async def run_batch(
     admin_key: str | None = None,
     agent_timeout_sec: float | None = None,
     agent_step_limit: int | None = None,
+    on_trial_config: Callable[[Any], None] | None = None,
     on_trial_created: Callable[[Any], None] | None = None,
     environment_kwargs: dict[str, Any] | None = None,
 ) -> list[HarborRolloutResult]:
@@ -73,6 +74,9 @@ async def run_batch(
             Override each agent's execution timeout in seconds.
         agent_step_limit (`int`, *optional*):
             Limit each rollout's agent steps and captured model calls.
+        on_trial_config (`Callable[[Any], None]`, *optional*):
+            Trusted callback to configure the native trial before Harbor creates its environment.
+            An exception fails this rollout before a trial is created.
         on_trial_created (`Callable[[Any], None]`, *optional*):
             Trusted infrastructure callback invoked with each native Harbor trial before it runs.
             Exceptions fail that rollout and prevent trial execution. Not exposed through MCP.
@@ -183,6 +187,7 @@ async def run_batch(
                 force_build=force_build,
                 capture_level=capture_level,
                 inference=capture.inference,
+                on_trial_config=on_trial_config,
                 on_trial_created=on_trial_created,
                 environment_kwargs=environment_kwargs,
             )

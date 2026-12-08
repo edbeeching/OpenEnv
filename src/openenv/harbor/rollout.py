@@ -362,6 +362,7 @@ async def run_rollout(
     eval_sampling: dict[str, Any] | None = None,
     harness_profile: str | None = None,
     on_session_created: Callable[[str], None] | None = None,
+    on_trial_config: Callable[[Any], None] | None = None,
     on_trial_created: Callable[[Any], None] | None = None,
     environment_kwargs: dict[str, Any] | None = None,
 ) -> HarborRolloutResult:
@@ -410,6 +411,9 @@ async def run_rollout(
         on_session_created (`Callable[[str], None]`, *optional*):
             Receive this rollout's capture session ID before the agent starts. Live views must
             follow this ID rather than discover unrelated sessions from the shared registry.
+        on_trial_config (`Callable[[Any], None]`, *optional*):
+            Trusted callback to configure the native trial before Harbor creates its environment.
+            An exception fails this rollout before a trial is created.
         on_trial_created (`Callable[[Any], None]`, *optional*):
             Trusted infrastructure callback invoked with the native Harbor trial before it runs.
             Exceptions fail the rollout and prevent trial execution. Not exposed through MCP.
@@ -528,6 +532,13 @@ async def run_rollout(
                 environment_kwargs=environment_kwargs,
             )
 
+            async def run_configured_trial():
+                config = build_trial_config(**config_kwargs)
+                if on_trial_config is not None:
+                    on_trial_config(config)
+                trial = await Trial.create(config)
+                return await _run_trial(trial, on_trial_created)
+
             # Held across construction because Harbor's wrappers read `os.environ` while building the
             # agent, so the variables must still be in place when `Trial.create` runs. It is a blocking
             # acquire inside an async function, which is acceptable only because construction does no
@@ -538,9 +549,7 @@ async def run_rollout(
                 base_url=intercept_url, session=session.session_id, model=model
             )
             if not proc_env:
-                config = build_trial_config(**config_kwargs)
-                trial = await Trial.create(config)
-                trial_result = await _run_trial(trial, on_trial_created)
+                trial_result = await run_configured_trial()
             else:
                 # The override has to span `run()`, not just construction. Harbor's goose wrapper reads
                 # `os.environ["OPENAI_API_KEY"]` inside its own `run` (goose.py:653), long after
@@ -570,17 +579,13 @@ async def run_rollout(
                     # credential-by-env harness each see their OWN session key from the same expression.
                     # This is what stops claude-code, gemini-cli and goose serialising behind one another.
                     with ctx_env_overlay(proc_env):
-                        config = build_trial_config(**config_kwargs)
-                        trial = await Trial.create(config)
-                        trial_result = await _run_trial(trial, on_trial_created)
+                        trial_result = await run_configured_trial()
                 else:
                     # Fallback: mutate the real environment under a lock, one rollout at a time.
                     await _acquire_proc_env()
                     try:
                         with process_env(seam.name, proc_env):
-                            config = build_trial_config(**config_kwargs)
-                            trial = await Trial.create(config)
-                            trial_result = await _run_trial(trial, on_trial_created)
+                            trial_result = await run_configured_trial()
                     finally:
                         _PROC_ENV_LOCK.release()
         except Exception as exc:  # noqa: BLE001 - a rollout failure is a RESULT, never an exception
