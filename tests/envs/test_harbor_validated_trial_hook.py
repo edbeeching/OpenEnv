@@ -56,7 +56,7 @@ def test_trial_config_environment_kwargs(
 
 
 @pytest.mark.parametrize("credential_path", ["agent-env", "context-env", "locked-env"])
-@pytest.mark.parametrize("hook_mode", ["attach", "reject", "omitted"])
+@pytest.mark.parametrize("hook_mode", ["attach", "reject", "reject_config", "omitted"])
 def test_trial_hook_precedes_execution(
     monkeypatch, tmp_path, credential_path, hook_mode
 ):
@@ -77,7 +77,7 @@ def test_trial_hook_precedes_execution(
     )
     monkeypatch.setattr(rollout.seams, "get", lambda *args, **kwargs: seam)
     monkeypatch.setattr(shared_template, "enable_shared_templates", lambda: False)
-    config = object()
+    config = SimpleNamespace(bound=False)
     build = Mock(return_value=config)
     monkeypatch.setattr(rollout, "build_trial_config", build)
     monkeypatch.setattr(
@@ -107,6 +107,7 @@ def test_trial_hook_precedes_execution(
         @classmethod
         async def create(cls, trial_config):
             assert trial_config is config
+            assert config.bound == (hook_mode != "omitted")
             assert os.environ[env_key] == expected_env
             events.append("create")
             return trial
@@ -121,10 +122,17 @@ def test_trial_hook_precedes_execution(
                 verifier_result=SimpleNamespace(rewards={"reward": 1.0})
             )
 
-    trial = Trial()
-    handler = trial._log_handler
-    stream = handler.stream
+    trial = None if hook_mode == "reject_config" else Trial()
+    handler = trial._log_handler if trial else None
+    stream = handler.stream if handler else None
     monkeypatch.setattr(trial_module, "Trial", Trial)
+
+    def on_trial_config(value):
+        assert value is config and os.environ[env_key] == expected_env
+        value.bound = True
+        events.append("configure")
+        if hook_mode == "reject_config":
+            raise ValueError("invalid resource binding")
 
     def on_trial_created(created):
         assert created is trial
@@ -140,6 +148,7 @@ def test_trial_hook_precedes_execution(
         {}
         if hook_mode == "omitted"
         else {
+            "on_trial_config": on_trial_config,
             "on_trial_created": on_trial_created,
             "environment_kwargs": ENVIRONMENT_KWARGS,
         }
@@ -161,6 +170,14 @@ def test_trial_hook_precedes_execution(
         )
     )
 
+    if hook_mode == "reject_config":
+        assert events == ["configure"]
+        assert not result.ok and result.error == "invalid resource binding"
+        assert registry.list_ids() == [] and os.environ[env_key] == "baseline"
+        assert not rollout._PROC_ENV_LOCK.locked()
+        agent_run.assert_not_awaited()
+        return
+
     try:
         assert stream.closed
         assert handler not in trial.logger.handlers
@@ -178,7 +195,7 @@ def test_trial_hook_precedes_execution(
     assert not rollout._PROC_ENV_LOCK.locked()
     assert owned_trials == ([] if hook_mode == "omitted" else [trial])
     if hook_mode == "reject":
-        assert events == ["create", "hook"]
+        assert events == ["configure", "create", "hook"]
         agent_run.assert_not_awaited()
         assert result.ok is False
         assert result.reward is None
@@ -186,7 +203,9 @@ def test_trial_hook_precedes_execution(
         assert result.exception_type == "ValueError"
     else:
         assert events == (
-            ["create", "run"] if hook_mode == "omitted" else ["create", "hook", "run"]
+            ["create", "run"]
+            if hook_mode == "omitted"
+            else ["configure", "create", "hook", "run"]
         )
         agent_run.assert_awaited_once()
         assert result.ok is True
@@ -221,6 +240,7 @@ def test_batch_forwards_trial_hook_and_agent_budgets(monkeypatch, tmp_path, boun
     hook = Mock()
     options = (
         {
+            "on_trial_config": hook,
             "on_trial_created": hook,
             "agent_timeout_sec": 12.5,
             "agent_step_limit": 3,
@@ -245,6 +265,7 @@ def test_batch_forwards_trial_hook_and_agent_budgets(monkeypatch, tmp_path, boun
     assert len(results) == 2
     assert run.await_count == 2
     for call in run.await_args_list:
+        assert call.kwargs["on_trial_config"] is (hook if bounded else None)
         assert call.kwargs["on_trial_created"] is (hook if bounded else None)
         assert call.kwargs["agent_timeout_sec"] == (12.5 if bounded else None)
         assert call.kwargs["agent_step_limit"] == (3 if bounded else None)
